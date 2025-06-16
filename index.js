@@ -1,58 +1,85 @@
 'use strict';
-var sonos = require('sonos');
-var _ = require('underscore');
-var DialServer = require('./lib/tube-server');
+const sonos = require('sonos');
+const _ = require('underscore');
+const DialServer = require('./lib/tube-server');
 
-var sonosPlayers = {};
+const sonosPlayers = {};
 
-var TIMEOUT = 2000 // Search for 2 seconds, increase this value if not all devices are shown
-var SEARCH_INTERVAL = 60 * 1000; // Search for new Sonos device every minute
-var PORT = 3100;
+// Search frequency.
+// Sonos devices can be added to the network at any time
+// so we need search the network periodically.
+const SEARCH_INTERVAL = 60 * 1000;
 
-// Search and collect device information
+// Base listening port for the DIAL servers. The port value
+// is incremented for each Sonos device found
+let listeningPort = 3100;
+
+/**
+ * Search and collect Sonos device information, and then start a DIAL
+ * server for each device found.
+ */
 function searchSonosDevices() {
-  sonos.search(function(device, model) {
-    var deviceData = {
+  console.log('Searching for Sonos devices...');
+  sonos.search((device, model) => {
+    const deviceData = {
       ip: device.host,
       port: device.port,
-      model: model
-    }
-    var ssdpStarted = false;
-    device.getZoneAttrs(function(err, attrs) {
-      if (!err) {
-        _.extend(deviceData, attrs)
+      model,
+    };
+
+    device.getZoneAttrs((err, attrs) => {
+      if (err) {
+        console.log(`Error getting Sonos zone attributes: ${err.message}`);
+        return;
       }
-      device.getZoneInfo(function(err, info) {
-        if (!err) {
-          _.extend(deviceData, info)
+
+      // Save zone attributes
+      _.extend(deviceData, attrs);
+
+      // Get Sonos Zone information
+      device.getZoneInfo((errGetZoneInfo, info) => {
+        if (errGetZoneInfo) {
+          console.log(`Error getting Sonos zone information: ${errGetZoneInfo.message}`);
+          return;
         }
-        device.getTopology(function(err, info) {
-          if (!err) {
-            info.zones.forEach(function(group) {
-              if (group.location === 'http://' + deviceData.ip + ':' + deviceData.port + '/xml/device_description.xml') {
-                _.extend(deviceData, group)
-              }
-            })
+
+        // Save zone information
+        _.extend(deviceData, info);
+
+        // Get zone topology
+        device.getTopology((errGetTopology, topoInfo) => {
+          if (errGetTopology) {
+            console.log(`Error getting Sonos topology: ${errGetTopology.message}`);
+            return;
           }
+
+          // Iterate all zone groups
+          topoInfo.zones.forEach((group) => {
+            // Is this device an actual Sonos player
+            if (group.location ===
+              `http://${deviceData.ip}:${deviceData.port}/xml/device_description.xml`) {
+              _.extend(deviceData, group);
+            }
+          });
+
           if (!sonosPlayers[deviceData.name] && deviceData.name === 'Ritinha') {
-            var d = new DialServer(deviceData, PORT++);
-            d.start(function() {
+            // Start a DIAL server
+            const d = new DialServer(deviceData, listeningPort++);
+            d.start(() => {
               sonosPlayers[deviceData.name] = d;
             });
           }
-        })
+        });
       });
-    })
-  })
+    });
+  });
 }
 
-var pjson = require('./package.json');
-
-console.log('SonosTube - Stream from YouTube directly to your Sonos players v' + pjson.version + '\n');
-console.log('Searching for Sonos devices...');
+const pckg = require('./package.json');
+console.log(`SonosTube - Stream from YouTube directly to your Sonos players v ${pckg.version}\n`);
 searchSonosDevices();
 
 // Refresh the search
-setInterval(function() {
+setInterval(() => {
   searchSonosDevices();
 }, SEARCH_INTERVAL);
